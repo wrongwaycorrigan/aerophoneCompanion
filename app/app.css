@@ -143,6 +143,18 @@ svg.ring .p{stroke:var(--brass);stroke-dasharray:151;stroke-dashoffset:151}
 .card:active{cursor:grabbing}
 .card.picked{border-color:var(--brass);box-shadow:0 0 0 4px var(--brass-soft)}
 .card.queued{border:1.5px dashed var(--brass)}
+.cards .card.movable{grid-template-columns:auto minmax(0,1fr) auto auto auto;padding-left:6px}
+.grip{display:flex;align-items:center;justify-content:center;width:16px;height:32px;border-radius:5px;color:var(--slate);opacity:.75;transition:opacity .15s,color .15s}
+.grip svg{width:10px;height:16px;fill:currentColor}
+.card:hover .grip,.card:focus-visible .grip{opacity:1;color:var(--ink)}
+.card .grip:hover{color:var(--ink);background:var(--mist)}
+/* where dragged scenes will land: a brass line in the gap */
+.cards .card{position:relative}
+.card.drop-before::before,.card.drop-after::after{content:'';position:absolute;left:6px;right:6px;height:3px;border-radius:2px;background:var(--brass);box-shadow:0 0 0 3px var(--brass-soft);pointer-events:none}
+.card.drop-before::before{top:-6px}
+.card.drop-after::after{bottom:-6px}
+.sortsel{font:inherit;font-size:13px;font-weight:500;color:var(--slate);background:transparent;border:0;border-radius:6px;padding:4px 6px;cursor:pointer}
+.sortsel:hover,.sortsel:focus-visible{color:var(--ink);background:var(--mist)}
 .cn{min-width:0}
 .cn b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cn span{display:block;color:var(--slate);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

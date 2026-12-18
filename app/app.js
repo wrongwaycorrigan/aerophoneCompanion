@@ -1846,10 +1846,11 @@ function renderLibrary() {
   const shelf = state.libs.map((l) => `<button class="shelf ${l.id === state.libSel ? 'on' : ''} ${l.kind}" data-lib="${l.id}" draggable="${l.scenes.length ? 'true' : 'false'}">${l.kind === 'drafts' ? ICON.draft : ''}${esc(l.name)}<small>${l.scenes.length}</small></button>`).join('');
   const queued = new Set([...state.staged.values()].map((r) => r.scene));
   const picked = new Set(state.picks.map((r) => r.scene));
+  const movable = lib && lib.kind !== 'drafts';   // Drafts stay newest first
   const cards = lib ? lib.scenes.map((sc) => {
     const tones = psTones(sc.ps);
-    return `<div class="card ${picked.has(sc.id) ? 'picked' : ''} ${queued.has(sc.id) ? 'queued' : ''}" draggable="true" data-sc="${sc.id}" tabindex="0">
-      <div class="cn"><b>${esc(sc.name || psName(sc.ps))}</b><span>${esc(tones.map((t) => t.name).join(' + ') || 'No parts on')}</span>
+    return `<div class="card ${picked.has(sc.id) ? 'picked' : ''} ${queued.has(sc.id) ? 'queued' : ''} ${movable ? 'movable' : ''}" draggable="true" data-sc="${sc.id}" tabindex="0">
+      ${movable ? `<span class="grip" title="Drag to reorder, or Alt+↑/↓">${GRIP}</span>` : ''}<div class="cn"><b>${esc(sc.name || psName(sc.ps))}</b><span>${esc(tones.map((t) => t.name).join(' + ') || 'No parts on')}</span>
         ${tones.some((t) => t.user) ? '<em class="warn">Uses a user tone, which must already be on the Aerophone</em>' : ''}</div>
       <span class="ct">${lib.backup && sc.from ? esc(sc.from) : sc.savedAt ? fmt(sc.savedAt) : ''}</span>
       <button class="ib sm" data-act="play" title="Try it on the Aerophone without saving to a slot">${ICON.play}</button>
@@ -1873,6 +1874,7 @@ function renderLibrary() {
         <div class="pa"><button class="ib sm" id="libnew" title="New library">${ICON.plus}</button><button class="ib sm" id="libimport" title="Import .aezl files">${ICON.open}</button></div></header>
       <div class="shelves">${shelf}</div>
       ${lib ? `<div class="libbar"><h3 id="libname" title="Rename">${esc(lib.name)}</h3><span>${lib.kind === 'drafts' ? 'Kept automatically when you leave a scene with unsaved edits' : `${lib.scenes.length} scene${lib.scenes.length === 1 ? '' : 's'}`}</span>
+        ${movable && lib.scenes.length > 1 ? `<select class="sortsel" id="libsort" title="Sort this library" aria-label="Sort this library"><option value="">Sort</option><option value="name">By name</option><option value="from">By original slot</option><option value="saved">By date saved</option></select>` : ''}
         ${lib.scenes.length > 1 ? `<button class="selall" id="selall">${state.picks.length === lib.scenes.length ? 'Select none' : 'Select all'}</button>` : ''}
         <button class="ib sm" id="libexport" title="Export as .aezl">${ICON.download}</button><button class="ib sm hold danger" id="libdel" title="Hold to delete this library">${RING}${ICON.trash}</button></div>` : ''}
       <div class="cards">${cards || `<p class="empty">${lib ? 'Nothing here yet. Save a scene with the disk icon in Scenes, or drag a slot over from the Aerophone.' : 'Import a .aezl file, or save a scene with the disk icon in Scenes.'}</p>`}</div>
@@ -1915,19 +1917,56 @@ function renderLibrary() {
         else state.picks = has && state.picks.length === 1 ? [] : [ref];
         state.anchor = sc.id; renderLibrary();
       };
-      card.onkeydown = (e) => { if (e.key === 'Enter' && e.target === card) card.onclick(e); };
-      card.ondragstart = (e) => {
-        const group = state.picks.some((r) => r.scene === sc.id) && state.picks.length > 1 ? state.picks : [ref];
-        dragScenes(e, group);
+      card.onkeydown = (e) => {
+        if (e.key === 'Enter' && e.target === card) card.onclick(e);
+        if (movable && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target === card) { e.preventDefault(); nudgeScenes(lib, groupOf(sc.id), e.key === 'ArrowUp' ? -1 : 1, sc.id); }
       };
-      card.ondragend = () => document.body.classList.remove('dragging-scene', 'dragging-slot');
+      card.ondragstart = (e) => {
+        const group = groupOf(sc.id);
+        dragScenes(e, group.map((id) => ({ lib: lib.id, scene: id })));
+        libDrag = movable ? { lib: lib.id, ids: group } : null;
+      };
+      card.ondragend = endLibDrag;
       card.querySelector('[data-act=play]').onclick = () => guard(async () => { await audition(sc.ps); state.entry = ref; toast(`Playing ${sc.name}. It isn’t in a slot yet`); state.view = 'scenes'; LS.set('view', 'scenes'); render(); });
       holdable(card.querySelector('[data-act=del]'), async () => { lib.scenes = lib.scenes.filter((x) => x !== sc); await LIB.put(lib); for (const [k, r] of state.staged) if (r.scene === sc.id) state.staged.delete(k); toast(`Deleted ${sc.name}`); renderLibrary(); });
     }
   }
+  // reordering within the library: a line shows where the dragged scenes will land
+  const deck = $('#main .cards');
+  if (lib && movable) {
+    deck.ondragover = (e) => {
+      if (!libDrag || libDrag.lib !== lib.id || !e.dataTransfer.types.includes('text/x-ae-scene')) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      const r = deck.getBoundingClientRect(), edge = 48;       // scroll the list when held near its top or bottom
+      if (e.clientY < r.top + edge) deck.scrollTop -= Math.ceil((r.top + edge - e.clientY) / 3);
+      else if (e.clientY > r.bottom - edge) deck.scrollTop += Math.ceil((e.clientY - r.bottom + edge) / 3);
+      showDropLine(deck, dropIndex(deck, e.clientY));
+    };
+    deck.ondragleave = (e) => { if (!deck.contains(e.relatedTarget)) showDropLine(deck, -1); };
+    deck.ondrop = (e) => {
+      if (!libDrag || libDrag.lib !== lib.id) return;
+      e.preventDefault(); e.stopPropagation();
+      const at = dropIndex(deck, e.clientY), ids = libDrag.ids;
+      endLibDrag();
+      const moving = new Set(ids), rest = lib.scenes.filter((x) => !moving.has(x.id));
+      const before = lib.scenes.slice(at).find((x) => !moving.has(x.id));    // land just before the first unmoved scene below the line
+      const pos = before ? rest.indexOf(before) : rest.length;
+      const next = [...rest.slice(0, pos), ...lib.scenes.filter((x) => moving.has(x.id)), ...rest.slice(pos)];
+      reorderLib(lib, next, `Moved ${ids.length === 1 ? (lib.scenes.find((x) => x.id === ids[0]) || {}).name || 'the scene' : ids.length + ' scenes'}`);
+    };
+  }
+  if ($('#libsort')) $('#libsort').onchange = (e) => {
+    const k = e.target.value; if (!k) return;
+    const by = {
+      name: (a, b) => (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' }),
+      from: (a, b) => (!a.from) - (!b.from) || (a.from || '').localeCompare(b.from || '', undefined, { numeric: true }),
+      saved: (a, b) => (a.savedAt || 0) - (b.savedAt || 0),
+    }[k];
+    reorderLib(lib, lib.scenes.slice().sort(by), `Sorted ${lib.name} ${e.target.selectedOptions[0].textContent.toLowerCase()}`);
+  };
   if ($('#selall')) $('#selall').onclick = () => { state.picks = state.picks.length === lib.scenes.length ? [] : lib.scenes.map((x) => ({ lib: lib.id, scene: x.id })); renderLibrary(); };
   for (const pill of document.querySelectorAll('#main .shelf[draggable=true]')) {
-    pill.ondragstart = (e) => { const l = state.libs.find((x) => x.id === pill.dataset.lib); dragScenes(e, l.scenes.map((x) => ({ lib: l.id, scene: x.id }))); };
+    pill.ondragstart = (e) => { libDrag = null; const l = state.libs.find((x) => x.id === pill.dataset.lib); dragScenes(e, l.scenes.map((x) => ({ lib: l.id, scene: x.id }))); };
     pill.ondragend = () => document.body.classList.remove('dragging-scene', 'dragging-slot');
   }
   // the left pane accepts slots dragged back from the Aerophone (a copy; the slot is untouched)
@@ -1939,7 +1978,7 @@ function renderLibrary() {
   // right side
   $('#main .banks').onclick = (e) => { const b = e.target.closest('[data-bank]'); if (!b) return; state.bank = +b.dataset.bank; LS.set('bank', state.bank); renderLibrary(); };
   for (const b of document.querySelectorAll('#main .banks [data-bank]')) {     // drop on a bank: from its first slot
-    b.ondragover = (e) => { if (e.dataTransfer.types.includes('text/x-ae-scene')) { e.preventDefault(); b.classList.add('over'); } };
+    b.ondragover = (e) => { if (e.dataTransfer.types.includes('text/x-ae-scene')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; b.classList.add('over'); } };
     b.ondragleave = () => b.classList.remove('over');
     b.ondrop = (e) => { b.classList.remove('over'); const r = e.dataTransfer.getData('text/x-ae-scene'); if (r) { e.preventDefault(); state.bank = +b.dataset.bank; stageMany(JSON.parse(r), +b.dataset.bank, 0); } };
   }
@@ -1951,10 +1990,10 @@ function renderLibrary() {
       if (state.picks.length) stageMany(state.picks, lsb, pc);
     };
     row.onkeydown = (e) => { if (e.key === 'Enter') row.onclick(e); };
-    row.ondragover = (e) => { if (e.dataTransfer.types.includes('text/x-ae-scene')) { e.preventDefault(); row.classList.add('over'); } };
+    row.ondragover = (e) => { if (e.dataTransfer.types.includes('text/x-ae-scene')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; row.classList.add('over'); } };
     row.ondragleave = () => row.classList.remove('over');
     row.ondrop = (e) => { row.classList.remove('over'); const r = e.dataTransfer.getData('text/x-ae-scene'); if (r) { e.preventDefault(); stageMany(JSON.parse(r), lsb, pc); } };
-    row.ondragstart = (e) => { e.dataTransfer.setData('text/x-ae-slot', row.dataset.slot); e.dataTransfer.effectAllowed = 'copy'; document.body.classList.add('dragging-slot'); };
+    row.ondragstart = (e) => { libDrag = null; e.dataTransfer.setData('text/x-ae-slot', row.dataset.slot); e.dataTransfer.effectAllowed = 'copy'; document.body.classList.add('dragging-slot'); };
     row.ondragend = () => document.body.classList.remove('dragging-scene', 'dragging-slot');
   }
   const push = $('#push');
@@ -1963,9 +2002,47 @@ function renderLibrary() {
   if ($('#bkstop')) $('#bkstop').onclick = () => { state.backup.stop = true; };
   if ($('#clearq')) $('#clearq').onclick = () => { state.staged.clear(); renderLibrary(); };
 }
+// ---- reordering a library's scenes ----
+const GRIP = '<svg viewBox="0 0 10 16"><circle cx="3" cy="3" r="1.3"/><circle cx="7" cy="3" r="1.3"/><circle cx="3" cy="8" r="1.3"/><circle cx="7" cy="8" r="1.3"/><circle cx="3" cy="13" r="1.3"/><circle cx="7" cy="13" r="1.3"/></svg>';
+let libDrag = null;            // {lib, ids}: scenes being dragged from the open library, so they can be reordered
+function endLibDrag() {
+  libDrag = null; document.body.classList.remove('dragging-scene', 'dragging-slot');
+  document.querySelectorAll('#main .card.drop-before,#main .card.drop-after').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
+}
+// the picked group, in library order, if this scene is part of it; otherwise just this scene
+function groupOf(id) {
+  const lib = state.libs.find((l) => l.id === state.libSel);
+  return state.picks.length > 1 && state.picks.some((r) => r.scene === id) && lib ? lib.scenes.filter((x) => state.picks.some((r) => r.scene === x.id)).map((x) => x.id) : [id];
+}
+// where a drop at this height lands: the index of the first card whose middle is below the pointer
+function dropIndex(deck, y) {
+  const cs = [...deck.querySelectorAll('.card')];
+  const i = cs.findIndex((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  return i < 0 ? cs.length : i;
+}
+function showDropLine(deck, at) {
+  const cs = [...deck.querySelectorAll('.card')];
+  cs.forEach((c, i) => { c.classList.toggle('drop-before', i === at); c.classList.toggle('drop-after', at === cs.length && i === cs.length - 1); });
+}
+async function reorderLib(lib, next, msg) {
+  const prev = lib.scenes.slice();
+  if (next.every((x, i) => x === prev[i])) return renderLibrary();
+  lib.scenes = next; await LIB.put(lib); renderLibrary();
+  toast(msg, { label: 'Undo', run: async () => { const l = state.libs.find((x) => x.id === lib.id); if (!l) return; l.scenes = prev; await LIB.put(l); if (state.view === 'library') renderLibrary(); } });
+}
+// Alt+↑/↓: move the focused scene (or the picked group) one place, and keep the focus on it
+async function nudgeScenes(lib, ids, d, focus) {
+  const moving = new Set(ids), idx = lib.scenes.map((x, i) => (moving.has(x.id) ? i : -1)).filter((i) => i >= 0);
+  if (d < 0 ? idx[0] === 0 : idx[idx.length - 1] === lib.scenes.length - 1) return;
+  const s = lib.scenes.slice(), block = idx.map((i) => s[i]), rest = s.filter((x) => !moving.has(x.id));
+  const pos = Math.max(0, Math.min(rest.length, rest.indexOf(s[d < 0 ? idx[0] - 1 : idx[idx.length - 1] + 1]) + (d < 0 ? 0 : 1)));
+  lib.scenes = [...rest.slice(0, pos), ...block, ...rest.slice(pos)];
+  await LIB.put(lib); renderLibrary();
+  const el = document.querySelector(`#main .card[data-sc="${focus}"]`); if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
+}
 // dragging one or many scenes: the drag picture says how many
 function dragScenes(e, refs) {
-  e.dataTransfer.setData('text/x-ae-scene', JSON.stringify(refs)); e.dataTransfer.effectAllowed = 'copy';
+  e.dataTransfer.setData('text/x-ae-scene', JSON.stringify(refs)); e.dataTransfer.effectAllowed = 'copyMove';
   if (refs.length > 1) {
     const g = document.createElement('div'); g.className = 'dragcount'; g.textContent = `${refs.length} scenes`;
     document.body.appendChild(g); e.dataTransfer.setDragImage(g, 20, 20); setTimeout(() => g.remove());
